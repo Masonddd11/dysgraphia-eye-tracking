@@ -14,8 +14,9 @@ Samples are buffered and drained every loop iteration, so a slow renderer does
 not drop the 150 Hz stream. LSL timestamps come from the device TIME field
 (offset to the LSL clock), preserving the tracker's sample spacing.
 ``--smooth`` drives an adaptive One Euro filter for the on-screen preview dot
-and word highlight; LSL is never smoothed. ``--word-dwell-ms`` debounces the
-highlight so it cannot flicker between words at 150 Hz.
+and word highlight; a short row lock steadies the row, and LSL gaze is never
+smoothed. ``--word-dwell-ms`` debounces the highlight so it cannot flicker
+between words at 150 Hz.
 """
 
 from __future__ import annotations

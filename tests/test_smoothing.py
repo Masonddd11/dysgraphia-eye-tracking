@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from fyp.smoothing import OneEuroPoint, WordDwell
+from fyp.smoothing import LineLock, OneEuroPoint, WordDwell
 
 
 def test_one_euro_reduces_fixation_jitter():
@@ -56,3 +56,37 @@ def test_word_dwell_reset_clears_immediately():
     assert dwell.update(3, 0.2) == 3
     dwell.reset()
     assert dwell.update(3, 0.3) == -1
+
+
+def test_line_lock_holds_line_through_brief_jump():
+    lock = LineLock(dwell_s=0.12)
+    assert lock.update(3, 0.00) == -1
+    assert lock.update(3, 0.13) == 3
+    # a brief excursion to the next row must not move the lock
+    assert lock.update(4, 0.14) == 3
+    assert lock.update(4, 0.20) == 3
+    assert lock.update(3, 0.21) == 3
+
+
+def test_line_lock_switches_after_dwell():
+    lock = LineLock(dwell_s=0.12)
+    lock.update(3, 0.00)
+    assert lock.update(3, 0.13) == 3
+    assert lock.update(4, 0.14) == 3
+    assert lock.update(4, 0.27) == 4
+
+
+def test_line_lock_clears_after_off_text_dwell():
+    lock = LineLock(dwell_s=0.12)
+    lock.update(3, 0.00)
+    assert lock.update(3, 0.13) == 3
+    assert lock.update(-1, 0.14) == 3
+    assert lock.update(-1, 0.27) == -1
+
+
+def test_line_lock_reset_clears_immediately():
+    lock = LineLock(dwell_s=0.12)
+    lock.update(3, 0.00)
+    assert lock.update(3, 0.13) == 3
+    lock.reset()
+    assert lock.update(3, 0.30) == -1

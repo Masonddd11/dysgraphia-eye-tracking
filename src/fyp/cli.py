@@ -6,10 +6,11 @@ Subcommands wrap the long invocations:
     fyp gaze               # Gazepoint gaze stream (research tracker)
     fyp webcam             # webcam head-pose/gaze stream
     fyp both               # webcam head pose + Gazepoint gaze concurrently
+    fyp pursuit            # moving-target oculomotor trial (Gazepoint)
     fyp smoke              # both sensors, 8 s, headless
     fyp test               # offline test suite
 
-Aliases: cal, g, w, b, s, t.
+Aliases: cal, g, w, b, p, s, t.
 
 Children run on the current interpreter (``python -m ...``) from the repo
 root, so concurrent processes never race on uv's package reinstall and
@@ -24,6 +25,8 @@ import sys
 import time
 from pathlib import Path
 
+from fyp.pursuit.paths import PATHS
+
 _ROOT = Path(__file__).resolve().parents[2]
 _DEFAULT_CALIBRATION = _ROOT / "data" / "calibration.json"
 _ALIASES = {
@@ -33,6 +36,7 @@ _ALIASES = {
     "b": "both",
     "s": "smoke",
     "t": "test",
+    "p": "pursuit",
 }
 
 
@@ -123,6 +127,41 @@ def _webcam_cmd(
         cmd += ["--word-margin", str(args.word_margin)]
     if getattr(args, "row_lock", True) is False:
         cmd += ["--no-row-lock"]
+    return cmd
+
+
+def _pursuit_cmd(args: argparse.Namespace) -> list[str]:
+    cmd = [
+        sys.executable,
+        "-m",
+        "fyp.pursuit.app",
+        "--host",
+        args.host,
+        "--port",
+        str(args.port),
+        "--duration",
+        str(args.duration),
+        "--speed",
+        str(args.speed),
+    ]
+    if args.screen_w:
+        cmd += ["--screen-w", str(args.screen_w)]
+    if args.screen_h:
+        cmd += ["--screen-h", str(args.screen_h)]
+    if args.demo:
+        cmd += ["--demo"]
+    if args.headless:
+        cmd += ["--headless"]
+    if args.windowed:
+        cmd += ["--windowed"]
+    if args.autostart:
+        cmd += ["--autostart"]
+    if args.test_gaze:
+        cmd += ["--test-gaze"]
+    if args.only:
+        cmd += ["--only", args.only]
+    if args.out:
+        cmd += ["--out", _abs(args.out)]
     return cmd
 
 
@@ -276,6 +315,25 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     sub.add_parser("smoke", aliases=["s"], help="both sensors, 8 s, headless")
     sub.add_parser("test", aliases=["t"], help="run the offline test suite")
+
+    purs = sub.add_parser(
+        "pursuit", aliases=["p"], help="moving-target oculomotor trial (Gazepoint)"
+    )
+    purs.add_argument("--host", default="127.0.0.1")
+    purs.add_argument("--port", type=int, default=4242)
+    purs.add_argument("--screen-w", type=int, default=0)
+    purs.add_argument("--screen-h", type=int, default=0)
+    purs.add_argument("--demo", action="store_true", help="synthetic gaze, no tracker")
+    purs.add_argument("--headless", action="store_true", help="no window; run one session")
+    purs.add_argument("--windowed", action="store_true", help="window instead of fullscreen")
+    purs.add_argument("--autostart", action="store_true", help="skip the menu and start")
+    purs.add_argument("--test-gaze", action="store_true", help="open the tracking check screen")
+    purs.add_argument("--duration", type=float, default=15.0, help="seconds per path")
+    purs.add_argument("--speed", type=float, default=1.0, help="target speed multiplier")
+    purs.add_argument(
+        "--only", choices=[p.value for p in PATHS], default=None, help="run one path only"
+    )
+    purs.add_argument("--out", type=Path, default=None, help="folder for the CSV")
     return parser.parse_args(argv)
 
 
@@ -290,6 +348,8 @@ def main(argv: list[str] | None = None) -> int:
         return _run(_webcam_cmd(args, headless=args.headless, with_stimulus=True))
     if action == "both":
         return _run_both(args)
+    if action == "pursuit":
+        return _run(_pursuit_cmd(args))
     if action == "smoke":
         return _run_both(_smoke_args())
     return _run([sys.executable, "-m", "pytest", "-q"])

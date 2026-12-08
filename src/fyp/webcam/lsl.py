@@ -6,7 +6,8 @@ Streams published:
   Uncalibrated/no-face frames carry (-1, -1, confidence=0, blink).
 - ``FYP_WebcamHeadPose`` (HeadPose, 3ch float32, ~60Hz): pitch_down_deg, yaw_deg, roll_deg.
 - ``FYP_WordIndex`` (GazeWord, 1ch float32, ~60Hz): index of the word the
-  smoothed gaze estimate falls in; -1 when gaze is invalid or off-paragraph.
+  smoothed, row-locked gaze estimate falls in; -1 when gaze is invalid or
+  off-paragraph.
 - ``FYP_SwitchEvents``  (Markers, 1ch float32, irregular): committed attention
   state transitions (0=MONITOR, 1=PAPER).
 """

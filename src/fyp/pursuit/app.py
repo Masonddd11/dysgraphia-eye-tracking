@@ -31,6 +31,7 @@ import cv2
 import numpy as np
 
 from fyp.gazepoint.client import OpenGazeClient, OpenGazeError
+from fyp.pursuit import display
 from fyp.pursuit import paths as P
 from fyp.pursuit import ui
 from fyp.pursuit.log import CsvLogger, Row
@@ -38,6 +39,18 @@ from fyp.pursuit.plan import Segment, Timing, build_plan, locate, total_duration
 
 WINDOW = "fyp-pursuit"
 DEFAULT_OUT = Path("data") / "pursuit"
+
+# Arrow keys arrive as full codes from waitKeyEx: GTK on Linux, Win32 on Windows.
+_KEY_UP = (82, 2490368, 65362)
+_KEY_DOWN = (84, 2621440, 65364)
+
+
+def _is_up(key: int) -> bool:
+    return key in _KEY_UP or key == ord("w")
+
+
+def _is_down(key: int) -> bool:
+    return key in _KEY_DOWN or key == ord("s")
 
 _CONNECT_HELP = (
     "The trial cannot reach the eye tracker.",
@@ -63,6 +76,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--demo", action="store_true", help="synthetic gaze, no tracker")
     p.add_argument("--headless", action="store_true", help="no window; run one session")
     p.add_argument("--windowed", action="store_true", help="window instead of fullscreen")
+    p.add_argument("--fps", type=float, default=60.0,
+                   help="presentation rate; match the panel (default 60)")
     p.add_argument("--autostart", action="store_true", help="skip the menu and start the session")
     p.add_argument("--duration", type=float, default=15.0, help="seconds per path (default 15)")
     p.add_argument("--speed", type=float, default=1.0, help="target speed multiplier")
@@ -84,10 +99,10 @@ def render_screens(out: Path, width: int, height: int) -> int:
 
     frames: dict[str, np.ndarray] = {}
     img = ui.blank(width, height)
-    ui.draw_menu(img, 0, "Gazepoint  1920x1080")
+    ui.draw_menu(img, 0, f"Gazepoint  {width}x{height}")
     frames["01-menu"] = img
     img = ui.blank(width, height)
-    ui.draw_menu(img, 2, "Gazepoint  1920x1080")
+    ui.draw_menu(img, 2, f"Gazepoint  {width}x{height}")
     frames["01b-menu-selected"] = img
     img = ui.blank(width, height)
     ui.draw_path_select(img, labels, hints, 2)
@@ -108,7 +123,7 @@ def render_screens(out: Path, width: int, height: int) -> int:
     frames["06-session"] = img
     img = ui.blank(width, height)
     ui.draw_summary(
-        img, "pursuit_20261208-120000", 101.0, 17234, 0.973,
+        img, "pursuit_20261208-120000", 115.0, 17234, 0.973,
         r"data\pursuit\pursuit_20261208-120000.csv", False,
     )
     frames["07-summary"] = img
@@ -124,7 +139,7 @@ def render_screens(out: Path, width: int, height: int) -> int:
         y = height * (0.5 + 0.16 * math.cos(i * 0.23))
         trail.append((t, x, y))
     img = ui.blank(width, height)
-    ui.draw_gaze_test(img, trail[-1][1:], trail, 0.97, 149.0, "Gazepoint  1920x1080")
+    ui.draw_gaze_test(img, trail[-1][1:], trail, 0.97, 149.0, f"Gazepoint  {width}x{height}")
     frames["09-gaze-test"] = img
 
     for name, frame in frames.items():
@@ -145,18 +160,20 @@ class Settings:
     demo: bool
 
 
-def connect_tracker(args: argparse.Namespace) -> tuple[OpenGazeClient, int, int, str]:
-    """Connect, query the screen and enable the streams. Raises OpenGazeError."""
+def connect_tracker(
+    args: argparse.Namespace, preferred: tuple[int, int] | None = None
+) -> tuple[OpenGazeClient, int, int, str]:
+    """Connect, size the screen and enable the streams. Raises OpenGazeError."""
     client = OpenGazeClient(args.host, args.port)
     client.connect()
-    if args.screen_w and args.screen_h:
-        width, height = args.screen_w, args.screen_h
+    if preferred is not None:
+        width, height = int(preferred[0]), int(preferred[1])
     else:
         size = client.query_screen_size()
         if size is None:
             client.close()
             raise OpenGazeError("the tracker did not report a screen size; pass --screen-w/--screen-h")
-        width, height = size
+        width, height = int(size[0]), int(size[1])
     client.set_screen(width, height)
     for cmd in _ENABLE:
         client.enable(cmd, True)
@@ -165,9 +182,21 @@ def connect_tracker(args: argparse.Namespace) -> tuple[OpenGazeClient, int, int,
     return client, int(width), int(height), product
 
 
-def resolve_screen(args: argparse.Namespace, client: OpenGazeClient | None) -> tuple[int, int]:
+def resolve_screen(
+    args: argparse.Namespace,
+    client: OpenGazeClient | None,
+    preferred: tuple[int, int] | None = None,
+) -> tuple[int, int]:
+    """Explicit size, then the physical panel, then the tracker, then 1080p.
+
+    The window is fullscreen on this PC's primary display, so the panel's own
+    size wins over whatever resolution Gazepoint was configured with: anything
+    else is resampled by the window and looks soft (and rounds become ovals).
+    """
     if args.screen_w and args.screen_h:
         return args.screen_w, args.screen_h
+    if preferred is not None:
+        return int(preferred[0]), int(preferred[1])
     if client is not None:
         size = client.query_screen_size()
         if size is not None:
@@ -368,25 +397,49 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
     rng = random.Random(args.seed)
     offset = ClockOffset()
     leave = False
+    frames: dict[tuple, np.ndarray] = {}
+    session_view: ui.SessionView | None = None
+    gaze_view: ui.GazeTestView | None = None
+    summary_meta: tuple | None = None
+    pacer = display.Pacer(display.clamp_hz(args.fps))
+    pacer.start()
+
+    def cached(key: tuple, maker) -> np.ndarray:
+        img = frames.get(key)
+        if img is None:
+            if len(frames) >= 12:
+                frames.clear()
+            img = maker()
+            frames[key] = img
+        return img
 
     paths = [P.Path(args.only)] if args.only else list(P.PATHS)
     labels = tuple(P.LABELS[p] for p in P.PATHS)
     hints = tuple(P.HINTS[p] for p in P.PATHS)
 
     def start(new_paths: list[P.Path]) -> None:
-        nonlocal run, logger, state, show_gaze
+        nonlocal run, logger, state, show_gaze, summary_meta
         plan = build_plan(new_paths, settings.timing)
         logger = new_logger(settings.out)
         run = SessionRun(plan, settings.protocol, width, height, logger, time.perf_counter())
         show_gaze = False
+        summary_meta = None
         state = "session"
 
     def finish(stopped: bool) -> None:
-        nonlocal state, run, logger
+        nonlocal state, run, logger, summary_meta
         if run is None or logger is None:
             return
         run.stopped = stopped
         logger.close()
+        summary_meta = (
+            logger.path.stem,
+            min(run.relative(time.perf_counter()), run.total),
+            logger.rows,
+            logger.valid_fraction,
+            str(logger.path),
+            stopped,
+        )
         state = "summary"
 
     if args.autostart:
@@ -413,9 +466,9 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
             show_gaze = not show_gaze
 
         if state == "menu":
-            if key in (82, ord("w")):
+            if _is_up(key):
                 selected = (selected - 1) % len(ui.MENU_ITEMS)
-            elif key in (84, ord("s")):
+            elif _is_down(key):
                 selected = (selected + 1) % len(ui.MENU_ITEMS)
             elif ord("1") <= key <= ord("6"):
                 selected = key - ord("1")
@@ -441,9 +494,9 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
                     leave = True
 
         elif state == "path_select":
-            if key in (82, ord("w")):
+            if _is_up(key):
                 path_selected = (path_selected - 1) % len(P.PATHS)
-            elif key in (84, ord("s")):
+            elif _is_down(key):
                 path_selected = (path_selected + 1) % len(P.PATHS)
             elif ord("1") <= key <= ord("5"):
                 start([P.PATHS[key - ord("1")]])
@@ -517,13 +570,23 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
                 finish(stopped=False)
 
         # draw
-        img = ui.blank(width, height)
         if state == "menu":
-            ui.draw_menu(img, selected, status)
+            frame = cached(
+                ("menu", selected, status),
+                lambda: ui.draw_menu(ui.blank(width, height), selected, status),
+            )
         elif state == "path_select":
-            ui.draw_path_select(img, labels, hints, path_selected)
+            frame = cached(
+                ("paths", path_selected),
+                lambda: ui.draw_path_select(
+                    ui.blank(width, height), labels, hints, path_selected
+                ),
+            )
         elif state == "instructions":
-            ui.draw_instructions(img)
+            frame = cached(
+                ("instructions",),
+                lambda: ui.draw_instructions(ui.blank(width, height)),
+            )
         elif state == "gaze_test":
             now_t = time.perf_counter()
             recent = [(t, ok) for t, ok in test_valid if now_t - t <= 2.0]
@@ -535,78 +598,106 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
             if test_trail and now_t - test_trail[-1][0] <= 0.6:
                 _, gx, gy = test_trail[-1]
                 gaze = (gx, gy)
-            ui.draw_gaze_test(
-                img, gaze, list(test_trail), valid_fraction, rate_hz, status
+            if gaze_view is None:
+                gaze_view = ui.GazeTestView(width, height, status)
+            frame = gaze_view.render(
+                gaze, list(test_trail), valid_fraction, rate_hz, now_t
             )
         elif state == "calibration":
             if calib_text.startswith("Calibration failed"):
-                ui.draw_message(
-                    img,
-                    "Calibration",
-                    "Calibration failed",
-                    (calib_text.split(": ", 1)[-1],),
-                    "Enter back to the menu",
+                frame = cached(
+                    ("calib-error", calib_text),
+                    lambda: ui.draw_message(
+                        ui.blank(width, height),
+                        "Calibration",
+                        "Calibration failed",
+                        (calib_text.split(": ", 1)[-1],),
+                        "Enter back to the menu",
+                    ),
                 )
             elif calib_text:
-                ui.draw_message(
-                    img,
-                    "Calibration",
-                    "Tracker calibrated",
-                    (calib_text,),
-                    "Enter back to the menu",
+                frame = cached(
+                    ("calib-ok", calib_text),
+                    lambda: ui.draw_message(
+                        ui.blank(width, height),
+                        "Calibration",
+                        "Tracker calibrated",
+                        (calib_text,),
+                        "Enter back to the menu",
+                    ),
                 )
             else:
-                ui.draw_message(
-                    img,
-                    "Calibration",
-                    "Calibrating",
-                    ("Follow the points on the tracker screen.",),
-                    "Please wait",
+                frame = cached(
+                    ("calib-run",),
+                    lambda: ui.draw_message(
+                        ui.blank(width, height),
+                        "Calibration",
+                        "Calibrating",
+                        ("Follow the points on the tracker screen.",),
+                        "Please wait",
+                    ),
                 )
-        elif state == "summary" and run is not None and logger is not None:
-            ui.draw_summary(
-                img,
-                logger.path.stem,
-                min(run.relative(time.perf_counter()), run.total),
-                logger.rows,
-                logger.valid_fraction,
-                str(logger.path),
-                run.stopped,
+        elif state == "summary" and summary_meta is not None:
+            frame = cached(
+                ("summary", summary_meta),
+                lambda: ui.draw_summary(ui.blank(width, height), *summary_meta),
             )
         elif state == "session" and run is not None:
             idx, seg, into = run.update(time.perf_counter())
             path_total = sum(1 for s in run.plan if s.kind == "path")
-            if seg.kind == "countdown":
-                n = max(int(round(seg.duration_s - into)), 1)
-                path_index = sum(1 for s in run.plan[:idx] if s.kind == "path") + 1
-                ui.draw_countdown(img, n, seg.label, path_index, path_total)
-            elif seg.kind == "rest":
-                next_label = next(
-                    (s.label for s in run.plan[idx + 1:] if s.kind == "path"), ""
-                )
-                path_index = sum(1 for s in run.plan[:idx] if s.kind == "path") + 1
-                ui.draw_rest(
-                    img, seg.duration_s - into, next_label, path_index, path_total
-                )
-            elif seg.kind == "path":
-                target = run.target(seg, into)
-                path_index = sum(1 for s in run.plan[:idx] if s.kind == "path") + 1
-                ui.draw_session(
-                    img,
-                    seg.label,
-                    path_index,
-                    path_total,
+            path_index = sum(1 for s in run.plan[:idx] if s.kind == "path") + 1
+            if seg.kind == "path":
+                key = (width, height, seg.label, path_index, path_total)
+                if session_view is None or session_view.key != key:
+                    session_view = ui.SessionView(
+                        width, height, seg.label, path_index, path_total
+                    )
+                frame = session_view.render(
                     into,
                     seg.duration_s,
                     run.relative(time.perf_counter()),
                     run.total,
-                    target or (width / 2, height / 2),
+                    run.target(seg, into),
                     run.live,
                     show_gaze,
                 )
+            elif seg.kind == "countdown":
+                n = max(int(round(seg.duration_s - into)), 1)
+                frame = cached(
+                    ("countdown", n, seg.label, path_index, path_total),
+                    lambda n=n: ui.draw_countdown(
+                        ui.blank(width, height), n, seg.label, path_index, path_total
+                    ),
+                )
+            else:
+                next_label = next(
+                    (s.label for s in run.plan[idx + 1:] if s.kind == "path"), ""
+                )
+                seconds = max(int(round(seg.duration_s - into)), 0)
+                frame = cached(
+                    ("rest", seconds, next_label, path_index, path_total),
+                    lambda seconds=seconds: ui.draw_rest(
+                        ui.blank(width, height),
+                        seconds,
+                        next_label,
+                        path_index,
+                        path_total,
+                    ),
+                )
+        else:
+            frame = ui.blank(width, height)
 
-        cv2.imshow(WINDOW, img)
-        last_key = cv2.waitKey(1) & 0xFF
+        cv2.imshow(WINDOW, frame)
+        raw = cv2.pollKey()
+        if raw == -1:
+            last_key = -1
+        elif raw in _KEY_UP or raw in _KEY_DOWN:
+            last_key = raw
+        else:
+            last_key = raw & 0xFF
+        sleep_s = pacer.remaining(time.perf_counter())
+        if sleep_s > 0.0:
+            time.sleep(sleep_s)
         if cv2.getWindowProperty(WINDOW, cv2.WND_PROP_VISIBLE) < 1:
             leave = True
 
@@ -619,19 +710,24 @@ def run_ui(args: argparse.Namespace, settings: Settings, client: OpenGazeClient 
 # ------------------------------------------------------------------ main
 
 def main(argv: list[str] | None = None) -> int:
+    display.enable_dpi_awareness()
     args = parse_args(argv)
     if args.screens is not None:
         width, height = args.screen_w or 1920, args.screen_h or 1080
         return render_screens(args.screens, width, height)
     timing = Timing(path_s=max(args.duration, 1.0))
     protocol = P.Protocol().scaled(args.speed)
+    native = display.screen_size()
+    preferred = (
+        (args.screen_w, args.screen_h) if (args.screen_w and args.screen_h) else native
+    )
     client: OpenGazeClient | None = None
-    width, height = resolve_screen(args, None)
+    width, height = resolve_screen(args, None, preferred)
     status = "Demo mode"
 
     if not args.demo:
         try:
-            client, width, height, product = connect_tracker(args)
+            client, width, height, product = connect_tracker(args, preferred)
             status = f"{product}  {width}x{height}"
         except OpenGazeError as exc:
             if args.headless:
@@ -665,3 +761,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+

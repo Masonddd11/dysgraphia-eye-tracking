@@ -17,3 +17,7 @@ build/
 # Runtime data (personal calibration, recordings)
 data/*
 !data/sample_paragraph.txt
+
+# Remotion demo build artifacts
+demo/remotion/node_modules/
+demo/remotion/out/

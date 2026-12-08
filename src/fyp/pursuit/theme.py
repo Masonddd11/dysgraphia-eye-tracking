@@ -6,6 +6,13 @@ soft shadows; OpenCV only presents the final BGR frame.
 
 Everything scales from the screen height so the same layout holds on the
 tracker display and a laptop panel.
+
+Quality notes
+-------------
+Panels and sprites are drawn at 2-4x and downsampled with Lanczos, because
+Pillow's ``ellipse``/``rounded_rectangle`` are not anti-aliased. Panel layers
+are rendered at their own size and padded for the shadow, never at full screen
+size, so a 1440p frame stays cheap to paint.
 """
 
 from __future__ import annotations
@@ -15,6 +22,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # ------------------------------------------------------------------ palette
@@ -31,6 +39,12 @@ ACCENT_LINE = (188, 209, 207)
 TARGET = (10, 10, 12)
 GAZE = (170, 50, 40)
 ERROR = (145, 40, 31)
+
+
+def bgr(color: tuple[int, int, int]) -> tuple[int, int, int]:
+    """RGB token -> OpenCV BGR tuple."""
+    return (color[2], color[1], color[0])
+
 
 _FONT_CANDIDATES = {
     "regular": ("segoeui.ttf", "SegoeUIVF.ttf", "arial.ttf"),
@@ -134,25 +148,41 @@ def backdrop(w: int, h: int) -> Image.Image:
     return Image.new("RGB", (w, h), BG_TOP)
 
 
-@lru_cache(maxsize=16)
-def panel_layer(w: int, h: int, box: tuple[int, int, int, int], radius: int) -> Image.Image:
-    """White surface with an offset, blurred shadow, composited once."""
-    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+@lru_cache(maxsize=8)
+def _panel_sprite(
+    bw: int, bh: int, radius: int, pad: int, offset: int, blur: float
+) -> Image.Image:
+    """White surface with a blurred shadow, drawn at 2x and downsampled."""
+    f = 2
+    w, h = bw + 2 * pad, bh + 2 * pad
+    layer = Image.new("RGBA", (w * f, h * f), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (w * f, h * f), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
     sd.rounded_rectangle(
-        (box[0], box[1] + 10, box[2], box[3] + 10),
-        radius=radius,
+        (pad * f, (pad + offset) * f, (pad + bw) * f, (pad + bh + offset) * f),
+        radius=radius * f,
         fill=(22, 20, 16, 34),
     )
-    layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(22 * ui(1600, h))))
+    layer.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(blur * f)))
     d = ImageDraw.Draw(layer)
-    d.rounded_rectangle(box, radius=radius, fill=SURFACE + (255,), outline=HAIRLINE + (255,), width=1)
-    return layer
+    d.rounded_rectangle(
+        (pad * f, pad * f, (pad + bw) * f, (pad + bh) * f),
+        radius=radius * f,
+        fill=SURFACE + (255,),
+        outline=HAIRLINE + (255,),
+        width=f,
+    )
+    return layer.resize((w, h), Image.LANCZOS)
 
 
 def paste_panel(canvas: Image.Image, w: int, h: int, box, radius: int) -> None:
-    canvas.paste(panel_layer(w, h, box, radius), (0, 0), panel_layer(w, h, box, radius))
+    s = ui(1600, h)
+    blur = max(1.0, 22 * s)
+    offset = max(1, int(round(10 * s)))
+    pad = int(math.ceil(blur * 2.2)) + offset + 2
+    bw, bh = box[2] - box[0], box[3] - box[1]
+    sprite = _panel_sprite(bw, bh, int(radius), pad, offset, round(blur, 1))
+    canvas.paste(sprite, (box[0] - pad, box[1] - pad), sprite)
 
 
 def hairline(draw: ImageDraw.ImageDraw, x0: int, y0: int, x1: int, color=HAIRLINE) -> None:
@@ -167,15 +197,20 @@ def target_sprite(h: int) -> Image.Image:
     r = max(8, int(round(11 * s)))
     pad = int(round(16 * s))
     size = pad * 2
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    shadow = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    f = 4
+    big = size * f
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    shadow = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     sd = ImageDraw.Draw(shadow)
-    c = size / 2
-    sd.ellipse((c - r, c - r + 2 * s, c + r, c + r + 2 * s), fill=(0, 0, 0, 46))
-    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(4 * s)))
+    c = big / 2
+    sd.ellipse(
+        (c - r * f, c - r * f + 2 * s * f, c + r * f, c + r * f + 2 * s * f),
+        fill=(0, 0, 0, 46),
+    )
+    img.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(max(1, 4 * s * f))))
     d = ImageDraw.Draw(img)
-    d.ellipse((c - r, c - r, c + r, c + r), fill=TARGET + (255,))
-    return img
+    d.ellipse((c - r * f, c - r * f, c + r * f, c + r * f), fill=TARGET + (255,))
+    return img.resize((size, size), Image.LANCZOS)
 
 
 @lru_cache(maxsize=8)
@@ -184,19 +219,74 @@ def gaze_sprite(h: int) -> Image.Image:
     r = max(10, int(round(15 * s)))
     pad = int(round(26 * s))
     size = pad * 2
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+    f = 4
+    big = size * f
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    c = size / 2
-    d.ellipse((c - r, c - r, c + r, c + r), outline=GAZE + (255,), width=max(1, int(2 * s)))
-    tick = int(6 * s)
-    gap = r + int(3 * s)
+    c = big / 2
+    d.ellipse(
+        (c - r * f, c - r * f, c + r * f, c + r * f),
+        outline=GAZE + (255,),
+        width=max(1, int(2 * s * f)),
+    )
+    tick = int(6 * s * f)
+    gap = (r + int(3 * s)) * f
     for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
         d.line(
             (c + dx * gap, c + dy * gap, c + dx * (gap + tick), c + dy * (gap + tick)),
             fill=GAZE + (255,),
-            width=max(1, int(1.5 * s)),
+            width=max(1, int(1.5 * s * f)),
         )
-    return img
+    return img.resize((size, size), Image.LANCZOS)
+
+
+@lru_cache(maxsize=16)
+def bubble_sprite(h: int) -> Image.Image:
+    """The tracking-check marker: soft halo, ring, centre dot."""
+    s = ui(1600, h)
+    size = int(round(80 * s))
+    pad = max(1, int(round(4 * s)))
+    radius = size // 2 + pad
+    f = 4
+    big = radius * 2 * f
+    img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    c = big / 2
+    outer = int(34 * s * f)
+    inner = int(22 * s * f)
+    dot = int(4 * s * f)
+    d.ellipse((c - outer, c - outer, c + outer, c + outer), fill=GAZE + (24,))
+    d.ellipse(
+        (c - inner, c - inner, c + inner, c + inner),
+        outline=GAZE + (205,),
+        width=max(1, int(2 * s * f)),
+    )
+    d.ellipse((c - dot, c - dot, c + dot, c + dot), fill=GAZE + (235,))
+    out = radius * 2
+    return img.resize((out, out), Image.LANCZOS)
+
+
+@lru_cache(maxsize=256)
+def trail_dot(radius: int, alpha: int) -> np.ndarray:
+    """Soft BGRA dot for the gaze trail; alpha is 0-255."""
+    r = max(1, int(radius))
+    size = r * 2 + 2
+    yy, xx = np.mgrid[0:size, 0:size]
+    d = np.sqrt((xx - size / 2 + 0.5) ** 2 + (yy - size / 2 + 0.5) ** 2)
+    fall = np.clip((r + 0.5 - d) / max(r, 1), 0.0, 1.0) ** 0.6
+    a = np.clip(fall * int(alpha), 0, 255).astype(np.uint8)
+    dot = np.zeros((size, size, 4), np.uint8)
+    dot[..., 0] = GAZE[2]
+    dot[..., 1] = GAZE[1]
+    dot[..., 2] = GAZE[0]
+    dot[..., 3] = a
+    return dot
+
+
+def bgra(sprite: Image.Image) -> np.ndarray:
+    """PIL RGBA sprite -> contiguous BGRA uint8 array for fast blending."""
+    arr = np.asarray(sprite.convert("RGBA"))
+    return np.ascontiguousarray(arr[:, :, [2, 1, 0, 3]])
 
 
 def paste_centered(canvas: Image.Image, sprite: Image.Image, x: float, y: float) -> None:

@@ -134,6 +134,38 @@ def word_at(
     return best_index
 
 
+def line_at(gaze_xy: np.ndarray, boxes: list[WordBox], tolerance_px: float) -> int:
+    """Line index under the point, or -1 when the point is off the text."""
+    gx, gy = float(gaze_xy[0]), float(gaze_xy[1])
+    for b in boxes:
+        if (b.x - tolerance_px <= gx <= b.x + b.w + tolerance_px) and (
+            b.y - tolerance_px <= gy <= b.y + b.h + tolerance_px
+        ):
+            return b.line
+    return -1
+
+
+def word_at_line(
+    gaze_xy: np.ndarray, boxes: list[WordBox], tolerance_px: float, line: int
+) -> int:
+    """Index of the first word on ``line`` under the point, else -1.
+
+    Used with :class:`fyp.smoothing.LineLock`: the row is held steady first,
+    then the word is resolved inside that row.
+    """
+    if line < 0:
+        return -1
+    gx, gy = float(gaze_xy[0]), float(gaze_xy[1])
+    for b in boxes:
+        if b.line != line:
+            continue
+        if (b.x - tolerance_px <= gx <= b.x + b.w + tolerance_px) and (
+            b.y - tolerance_px <= gy <= b.y + b.h + tolerance_px
+        ):
+            return b.index
+    return -1
+
+
 def render_paragraph(
     canvas_wh: tuple[int, int],
     layout: LayoutResult,

@@ -8,8 +8,10 @@ from fyp.webcam.stimulus import (
     auto_thickness,
     auto_word_margins,
     layout_paragraph,
+    line_at,
     render_paragraph,
     word_at,
+    word_at_line,
 )
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
@@ -75,6 +77,22 @@ def test_word_at_containment_tolerance_and_miss():
     assert word_at((165.0, 115.0), boxes, tolerance_px=30.0) in (0, 1)  # expanded boxes reach the gap
     assert word_at((900.0, 900.0), boxes, tolerance_px=30.0) == -1  # far away
     assert word_at((115.0, 110.0), [], tolerance_px=10.0) == -1
+
+
+def test_line_lock_lookup_keeps_row_until_gaze_moves():
+    boxes = [
+        WordBox("aa", 0, 100, 100, 60, 30, line=0),
+        WordBox("bb", 1, 200, 100, 60, 30, line=0),
+        WordBox("cc", 2, 100, 200, 60, 30, line=1),
+    ]
+    assert line_at((115.0, 110.0), boxes, tolerance_px=0.0) == 0
+    assert line_at((115.0, 210.0), boxes, tolerance_px=0.0) == 1
+    assert line_at((900.0, 900.0), boxes, tolerance_px=10.0) == -1
+    assert word_at_line((115.0, 110.0), boxes, 0.0, line=0) == 0
+    # locked to row 0: a glance at row 1 must not resolve a word there
+    assert word_at_line((115.0, 210.0), boxes, 0.0, line=0) == -1
+    assert word_at_line((115.0, 210.0), boxes, 0.0, line=1) == 2
+    assert word_at_line((115.0, 210.0), boxes, 0.0, line=-1) == -1
 
 
 def test_render_paragraph_draws_words_and_highlight():

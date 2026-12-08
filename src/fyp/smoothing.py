@@ -107,3 +107,35 @@ class WordDwell:
     def reset(self) -> None:
         self._candidate = self._committed = -1
         self._since = None
+
+
+class LineLock:
+    """Hold the current text line until another line is stable for ``dwell_s``.
+
+    Near a line boundary, small vertical jitter can flip the row index even
+    when the reader has not changed lines. The lock absorbs those brief
+    excursions. It stabilises the derived row index only; raw gaze is never
+    modified.
+    """
+
+    def __init__(self, dwell_s: float = 0.12) -> None:
+        self._dwell_s = dwell_s
+        self._candidate = -1
+        self._locked = -1
+        self._since: float | None = None
+
+    def update(self, line: int, t: float) -> int:
+        if line != self._candidate:
+            self._candidate = line
+            self._since = t
+        if (
+            line != self._locked
+            and self._since is not None
+            and t - self._since >= self._dwell_s
+        ):
+            self._locked = line
+        return self._locked
+
+    def reset(self) -> None:
+        self._candidate = self._locked = -1
+        self._since = None

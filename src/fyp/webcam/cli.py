@@ -15,6 +15,7 @@ import cv2
 import numpy as np
 
 from fyp.screen import resolve_screen_size
+from fyp.smoothing import OneEuroPoint
 from fyp.webcam.gaze import Calibration, fit_calibration, gaze_error_px, map_gaze
 from fyp.webcam.landmarks import FaceTracker
 from fyp.webcam.lsl import WebcamOutlets
@@ -203,8 +204,10 @@ def run_session(args: argparse.Namespace) -> int:
     pitches: list[float] = []
     lags: list[float] = []
     seen_events, read_fails = 0, 0
-    gaze_ema: np.ndarray | None = None
+    gaze_smooth: np.ndarray | None = None
     last_valid_ts, current_word = 0.0, -1
+    smooth = min(max(args.smooth, 0.0), 1.0)
+    smoother = OneEuroPoint(min_cutoff=0.3 + 2.7 * smooth)
     t0, last_line = time.perf_counter(), 0.0
 
     print("streaming (Ctrl-C or ESC to stop)...")
@@ -230,20 +233,20 @@ def run_session(args: argparse.Namespace) -> int:
                 outlets.push_head(r.pitch_down_deg, r.yaw_deg, r.roll_deg)
                 if cal is not None and not r.blink:
                     raw = map_gaze(cal.coeffs, r.features, cal.screen)
-                    if gaze_ema is None or ts - last_valid_ts > 0.5:
-                        gaze_ema = raw.copy()
-                    else:
-                        gaze_ema = args.smooth * raw + (1.0 - args.smooth) * gaze_ema
+                    if gaze_smooth is None or ts - last_valid_ts > 0.5:
+                        smoother.reset()
+                    gaze_smooth = np.array(smoother(float(raw[0]), float(raw[1]), ts))
                     last_valid_ts = ts
-                    outlets.push_gaze(float(gaze_ema[0]), float(gaze_ema[1]), 1.0, 0.0)
+                    outlets.push_gaze(float(raw[0]), float(raw[1]), 1.0, 0.0)
                     if layout is not None:
-                        widx = resolve_word(gaze_ema, ts)
+                        widx = resolve_word(gaze_smooth, ts)
                         outlets.push_word(widx)
                         if widx != current_word and widx >= 0:
                             print(f"word {widx} '{layout.boxes[widx].text}' t={ts - t0:6.2f}s")
                         current_word = widx
                 else:
                     outlets.push_gaze(-1.0, -1.0, 0.0, float(r.blink))
+                    gaze_smooth = None
                     if layout is not None:
                         outlets.push_word(-1)
                 detector.update(r.pitch_down_deg, (ts - t0) * 1000.0)
@@ -254,6 +257,7 @@ def run_session(args: argparse.Namespace) -> int:
                 seen_events = len(detector.events)
             else:
                 outlets.push_gaze(-1.0, -1.0, 0.0, 0.0)
+                gaze_smooth = None
                 if layout is not None:
                     outlets.push_word(-1)
 
@@ -279,8 +283,8 @@ def run_session(args: argparse.Namespace) -> int:
                         (int(screen[0]), int(screen[1])), layout, font, font_scale, thickness,
                         highlight=current_word,
                     )
-                    if gaze_ema is not None:
-                        gx, gy = int(gaze_ema[0]), int(gaze_ema[1])
+                    if gaze_smooth is not None:
+                        gx, gy = int(gaze_smooth[0]), int(gaze_smooth[1])
                         cv2.circle(canvas, (gx, gy), 12, (0, 0, 255), 2)
                         cv2.circle(canvas, (gx, gy), 2, (0, 0, 255), -1)
                     cv2.imshow("stimulus", canvas)

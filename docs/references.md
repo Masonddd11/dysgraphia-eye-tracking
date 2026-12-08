@@ -250,6 +250,23 @@
 
 ---
 
+## 11. Signal Processing & Line Assignment
+*Methods: preview smoothing, fixation dwell, row/line assignment, drift correction.*
+
+66. Casiez, G., Roussel, N., & Vogel, D. (2012). 1€ filter: A simple speed-based low-pass filter for noisy input in interactive systems. *Proceedings of the SIGCHI Conference on Human Factors in Computing Systems (CHI '12)*, 2527–2530. https://doi.org/10.1145/2207676.2208639
+    **Cite for:** the adaptive One Euro filter — heavy smoothing at rest, low lag during fast movement; the method behind the live preview dot.
+
+67. Salvucci, D. D., & Goldberg, J. H. (2000). Identifying fixations and saccades in eye-tracking protocols. *Proceedings of the 2000 Symposium on Eye Tracking Research & Applications (ETRA '00)*, 71–78. https://doi.org/10.1145/355017.355028
+    **Cite for:** fixation identification by dispersion and duration; the dwell-rule precedent for not treating brief noise as an event.
+
+68. Carr, J. W., Pescuma, V. N., Furlan, M., Ktori, M., & Crepaldi, D. (2022). Algorithms for the automated correction of vertical drift in eye-tracking data. *Behavior Research Methods, 54*, 287–310. https://doi.org/10.3758/s13428-021-01554-0
+    **Cite for:** automated correction of vertical drift when assigning fixations to lines of text.
+
+69. Culemann, W., Neuber, L., & Heine, A. (2024). Systematic drift correction in eye tracking reading studies: Integrating line assignments with implicit recalibration. *Procedia Computer Science, 246*, 2821–2830. https://doi.org/10.1016/j.procs.2024.09.389
+    **Cite for:** line-to-word assignment under drift; the closest published analogue to the row-lock rule.
+
+---
+
 ## Citation Corrections & Verification Notes
 
 Commonly miscited items — use these corrected forms:

@@ -3,6 +3,35 @@
 Research prototype for a science-first dysgraphia screening study: an eye-tracking
 copy-task rig that streams gaze, head pose, and attention-switch events over LSL.
 
+> **Pivot (Dec 2026).** The screening task is moving from on-screen copying to a
+> standard occupational-therapy oculomotor task: the patient follows a moving
+> target (horizontal, vertical, diagonal, H, circle) while the GP3 HD records
+> gaze. The copy-task modules stay in the repo but are dormant. The current
+> build is a therapist-approval trial: it records, it does not score.
+
+## Oculomotor trial (therapist approval build)
+
+```powershell
+uv run fyp-pursuit                                   # fullscreen menu on the tracker display
+uv run fyp-pursuit --demo                            # interface demo, no tracker
+uv run fyp-pursuit --demo --headless --duration 5    # capture test, no window
+```
+
+- Renders at the panel's native resolution, fullscreen, one frame per refresh
+  (60 Hz default; `--fps` to match a different panel). The session repaints only
+  the clock, bars, target and gaze, so 1440p/ultrawide stays smooth.
+- Five paths, 15 s each, 5 s rest, 3 s countdown (about 100 s), fixed speeds.
+- `Check tracking` (menu, or `--test-gaze`) shows a live gaze bubble with a short trail over a faint grid, for a pre-session tracking check; `G` toggles the same marker during a session.
+- One CSV per session in `data/pursuit/`:
+  `t_s, phase, path, target_x_px, target_y_px, gaze_x_px, gaze_y_px, valid, pupil_px`.
+  The target position is computed at each gaze sample's timestamp.
+- `G` toggles a live gaze marker for the therapist; `ESC` stops and still saves.
+- No metrics or scores in this build — capture only.
+- The menu can calibrate the Gazepoint, run the full session, or practise one path.
+
+The trial must run on the Windows display that Gazepoint Control calibrates
+against, with Gazepoint Control (OpenGaze, port 4242) already running.
+
 Two gaze sources:
 
 - **Webcam** (macOS / Linux / Windows): MediaPipe FaceMesh + 9-point calibration.
@@ -66,17 +95,19 @@ straight to the same CLI code. If macOS blocks the unsigned app, right-click
 | `fyp gaze --stimulus data/sample_paragraph.txt` | Gazepoint gaze + word overlay |
 | `fyp webcam --stimulus data/sample_paragraph.txt` | webcam head pose + gaze |
 | `fyp both --stimulus data/sample_paragraph.txt` | webcam head pose + Gazepoint gaze |
+| `fyp pursuit` | oculomotor moving-target trial (Gazepoint) |
 | `fyp smoke` | both sensors, 8 s, headless |
 | `fyp test` | offline test suite |
 | `fyp-launcher` | clickable local control panel (usually started by `FYP Launcher.app`) |
 
-Aliases: `cal`, `g`, `w`, `b`, `s`, `t`.
+Aliases: `cal`, `g`, `w`, `b`, `p`, `s`, `t`.
 
-Preview smoothing: the Gazepoint overlay uses an adaptive One Euro filter
-(`--smooth`, 0..1, default `0.4`; **lower = smoother**) plus a word-highlight
-dwell (`--word-dwell-ms`, default `120`). This removes tracker jitter without
-the lag of a fixed EMA and stops the highlight flickering between words. Both
-settings affect the preview only — LSL streams stay raw.
+Preview smoothing: both overlays use an adaptive One Euro filter
+(`--smooth`, 0..1; **lower = smoother**; webcam default `0.35`, Gazepoint
+default `0.4`). The Gazepoint overlay also debounces the word highlight
+(`--word-dwell-ms`, default `120`), and both previews use a short row lock
+before resolving a word. These affect the preview and the derived word index
+only — the raw gaze streams stay raw.
 
 ### Screen layout on a laptop
 
@@ -137,13 +168,15 @@ Control calibrates against (i.e. the Windows-driven screen).
 ```
 src/fyp/webcam/      webcam pipeline (FaceMesh, calibration, switching, stimulus)
 src/fyp/gazepoint/   Gazepoint OpenGaze client + LSL + CLI
+src/fyp/pursuit/     moving-target trial (trajectories, plan, CSV, UI, runner)
 src/fyp/cli.py       unified `fyp` entry point
 src/fyp/launcher.py  local browser control panel
 src/fyp/launcher_commands.py  pure launcher command builder
 src/fyp/launcher_assets/      launcher HTML/CSS/JS
 FYP Launcher.app     double-click macOS launcher
 launch_fyp_windows.bat  Windows launcher
-tests/               offline tests (69)
+src/fyp/screen.py    cross-platform display-size detection
+tests/               offline tests (97)
 docs/                concept, proposal, paper chapters
 install.sh           macOS/Linux setup
 install.ps1          Windows setup
